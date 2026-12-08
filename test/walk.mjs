@@ -57,7 +57,7 @@ const click = async (t) => {
     return Boolean(el);
   }, t);
   log("click", t, ok);
-  if (!ok) problems.push(`no button "${t}"`);
+  if (!ok && t !== "המשך") problems.push(`no button "${t}"`);
   await wait(1200);
 };
 
@@ -67,18 +67,30 @@ await shot("01-welcome");
 await page.type("input", "בדיקה");
 await click("מתחילים");
 
+// The step's own heading (the rail beside it holds every step's name and ✓ marks).
+const heading = () => page.evaluate(() => document.querySelector(".setup-step h1")?.textContent ?? "");
+/** Presses המשך until the next step's heading shows (a step may still be checking something). */
+const next = async (to, ms = 90000) => {
+  for (let i = 0; i < ms / 3000; i++) {
+    await click("המשך");
+    if ((await heading()).includes(to)) return;
+    await wait(1800);
+  }
+  problems.push(`never got to "${to}" (stuck on "${await heading()}")`);
+};
+
 await shot("02-license");
-if ((await text()).includes("BROOM-")) {
-  await page.type("input", KEY);
-  for (let i = 0; i < 60 && !(await text()).includes("✓"); i++) await wait(500);
+if ((await page.$(".setup-step input")) && !(await text()).includes("אין צורך במפתח")) {
+  await page.type(".setup-step input", KEY);
+  for (let i = 0; i < 120 && !(await text()).includes("המפתח פעיל"); i++) await wait(500);
 }
 await shot("02b-license-checked");
-await click("המשך");
+await next("איך עובדים");
 
 await shot("03-work"); // leaving it starts the speech models' download
-await click("המשך");
+await next("איפה לשמור");
 await shot("04-folder"); // leaving it writes the work folder into the config
-await click("המשך");
+await next("Claude");
 await shot("05-claude");
 log((await text()).slice(0, 600));
 
