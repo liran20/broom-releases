@@ -1,0 +1,124 @@
+# Installs a release of Broom on a clean Windows and Mac machine (GitHub's free runners for a
+# public repository) and walks through its first-run setup: screenshots of every step, the speech
+# models downloaded, a real test render. Run it from the Actions tab with the release's tag.
+# The setup's license step uses the secret BROOM_TEST_KEY (a key kept for these runs).
+name: Clean install test
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to test (e.g. v0.2.8; a prerelease is fine)"
+        required: true
+      mac:
+        description: "Test the Mac too (needs a .dmg in the release)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BROOM_TEST_KEY: ${{ secrets.BROOM_TEST_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --no-save --no-audit --no-fund puppeteer-core@24
+        working-directory: test
+
+      - name: Download the installer
+        shell: pwsh
+        run: |
+          gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p "Broom-Setup-*.exe" -D "$env:RUNNER_TEMP\setup"
+          Get-ChildItem "$env:RUNNER_TEMP\setup" | Format-Table Name, Length
+
+      - name: Install (silent, as a user would by double-click)
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\setup\Broom-Setup-*.exe" | Select-Object -First 1
+          $t = Measure-Command { Start-Process $exe.FullName -ArgumentList "/S" -Wait }
+          "installed in $([int]$t.TotalSeconds) s"
+          $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter Broom.exe -Depth 2 | Select-Object -First 1
+          if (-not $app) { throw "Broom.exe not found after the install" }
+          "BROOM_EXE=$($app.FullName)" >> $env:GITHUB_ENV
+          "installed: $($app.FullName)"
+          "Start menu:"
+          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Filter "Broom*.lnk" -Recurse | ForEach-Object Name
+          "Desktop:"
+          Get-ChildItem ([Environment]::GetFolderPath("Desktop")) -Filter "Broom*.lnk" | ForEach-Object Name
+
+      - name: Open Broom and walk through the setup
+        shell: pwsh
+        run: |
+          Start-Process $env:BROOM_EXE -ArgumentList "--remote-debugging-port=9333"
+          node test/walk.mjs "$env:RUNNER_TEMP\shots"
+
+      - name: Logs
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($d in "$env:APPDATA\Broom", "$env:LOCALAPPDATA\Broom") {
+            if (Test-Path $d) { Get-ChildItem $d -Recurse -Include *.log -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.FullName)"; Get-Content $_ -Tail 60 } }
+          }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\shots" | Out-Null
+          Get-ChildItem "$env:APPDATA", "$env:LOCALAPPDATA" -Directory -Filter "Broom*" | ForEach-Object { Get-ChildItem $_.FullName -Recurse -Include *.log, *.json -ErrorAction SilentlyContinue | Where-Object Length -lt 2MB | Copy-Item -Destination "$env:RUNNER_TEMP\shots" -ErrorAction SilentlyContinue }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-setup
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
+
+  mac:
+    if: ${{ inputs.mac }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BROOM_TEST_KEY: ${{ secrets.BROOM_TEST_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --no-save --no-audit --no-fund puppeteer-core@24
+        working-directory: test
+
+      - name: Download and install the .dmg (as a user drags it to Applications)
+        run: |
+          gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p "*.dmg" -D "$RUNNER_TEMP/setup"
+          DMG=$(ls "$RUNNER_TEMP"/setup/*.dmg | head -1)
+          hdiutil attach "$DMG" -nobrowse -mountpoint /Volumes/BroomSetup
+          cp -R /Volumes/BroomSetup/Broom.app /Applications/
+          hdiutil detach /Volumes/BroomSetup
+          # Unsigned: a user clicks Open in System Settings; here the quarantine flag is removed.
+          xattr -cr /Applications/Broom.app
+          ls -la /Applications/Broom.app/Contents/MacOS
+
+      - name: Open Broom and walk through the setup
+        run: |
+          /Applications/Broom.app/Contents/MacOS/Broom --remote-debugging-port=9333 > "$RUNNER_TEMP/broom-stdout.log" 2>&1 &
+          node test/walk.mjs "$RUNNER_TEMP/shots"
+
+      - name: Logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          cp "$RUNNER_TEMP/broom-stdout.log" "$RUNNER_TEMP/shots/" || true
+          tail -80 "$RUNNER_TEMP/broom-stdout.log" || true
+          find "$HOME/Library/Application Support" -maxdepth 3 -iname "*broom*" -print || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-setup
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
