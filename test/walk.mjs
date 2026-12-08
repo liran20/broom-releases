@@ -141,7 +141,7 @@ if (proof !== "ok") problems.push(`proof video: ${proof}`);
 const ff = process.env.BROOM_FFMPEG;
 if (ff && view.selftest.video) {
   try {
-    const px = [...execFileSync(ff, ["-v", "error", "-i", view.selftest.video, "-frames:v", "1", "-vf", "crop=1:1:5:5,format=rgb24", "-f", "rawvideo", "-"])];
+    const px = [...execFileSync(ff, ["-v", "error", "-i", view.selftest.video, "-frames:v", "1", "-vf", "format=rgb24,crop=1:1:5:5", "-f", "rawvideo", "-"])];
     log("background pixel:", px);
     if ([15, 23, 42].some((c, i) => Math.abs((px[i] ?? -99) - c) > 10))
       problems.push(`test render background is ${px.join(",")}, not 15,23,42 (#0f172a)`);
