@@ -16,7 +16,7 @@ on:
         default: true
       mac_runner:
         description: "Mac runner (Apple Silicon; another one when GitHub has no capacity)"
-        default: macos-15
+        default: macos-latest
 
 permissions:
   contents: read
