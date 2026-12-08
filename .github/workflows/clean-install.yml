@@ -60,7 +60,7 @@ jobs:
       - name: Open Broom and walk through the setup
         shell: pwsh
         run: |
-          $env:BROOM_FFMPEG = Join-Path (Split-Path $env:BROOM_EXE) "resourcesfmpeginfmpeg.exe"
+          $env:BROOM_FFMPEG = Join-Path (Split-Path $env:BROOM_EXE) "resources/ffmpeg/bin/ffmpeg.exe"
           Start-Process $env:BROOM_EXE -ArgumentList "--remote-debugging-port=9333"
           node test/walk.mjs "$env:RUNNER_TEMP\shots"
 
