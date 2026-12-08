@@ -125,6 +125,15 @@ await page.evaluate(() => window.broomApp.setupStep(6, {}));
 await page.reload();
 await wait(5000);
 await shot("07-check");
+// The proof: the test render's own video plays on the check step.
+const proof = await page.evaluate(async () => {
+  const v = document.querySelector(".setup-step video");
+  if (!v) return "no video on the check step";
+  for (let i = 0; i < 40 && v.readyState < 2 && !v.error; i++) await new Promise((r) => setTimeout(r, 250));
+  return v.error ? `video error ${v.error.code}` : v.readyState >= 2 ? "ok" : `video never loaded (${v.currentSrc})`;
+});
+log("proof video:", proof);
+if (proof !== "ok") problems.push(`proof video: ${proof}`);
 log((await text()).slice(0, 800));
 
 if (view.selftest.result?.render !== "pass") problems.push(`render: ${JSON.stringify(view.selftest.result)}`);
