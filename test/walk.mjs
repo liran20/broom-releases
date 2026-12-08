@@ -7,6 +7,7 @@
 import puppeteer from "puppeteer-core";
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 
 const OUT = process.argv[2];
 const KEY = process.env.BROOM_TEST_KEY ?? "";
@@ -134,6 +135,20 @@ const proof = await page.evaluate(async () => {
 });
 log("proof video:", proof);
 if (proof !== "ok") problems.push(`proof video: ${proof}`);
+
+// The test render's colours: verify-project's background is #0f172a (15, 23, 42). A render that
+// loses the page's background (0.2.10 on a PC with no GPU encoder: black) is caught here.
+const ff = process.env.BROOM_FFMPEG;
+if (ff && view.selftest.video) {
+  try {
+    const px = [...execFileSync(ff, ["-v", "error", "-i", view.selftest.video, "-frames:v", "1", "-vf", "crop=1:1:5:5,format=rgb24", "-f", "rawvideo", "-"])];
+    log("background pixel:", px);
+    if ([15, 23, 42].some((c, i) => Math.abs((px[i] ?? -99) - c) > 10))
+      problems.push(`test render background is ${px.join(",")}, not 15,23,42 (#0f172a)`);
+  } catch (e) {
+    problems.push(`could not read the test render: ${e.message}`);
+  }
+} else problems.push(`no pixel check (ffmpeg ${ff ?? "not given"}, video ${view.selftest.video})`);
 log((await text()).slice(0, 800));
 
 if (view.selftest.result?.render !== "pass") problems.push(`render: ${JSON.stringify(view.selftest.result)}`);
