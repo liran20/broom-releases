@@ -1,0 +1,181 @@
+# Builds Broom's Mac installer (.dmg, Apple Silicon). Started by hand only, from main only.
+# The source is private: this log shows only which step passed or failed. Everything the steps
+# print goes to a file that is encrypted before it is uploaded (only the owner can open it).
+name: Mac build
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Release tag to build (e.g. v0.2.20)"
+        required: true
+
+permissions:
+  contents: write # the draft release that holds the built files
+
+concurrency: mac-build
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: mac-build # holds the two read-only keys; only main may use it
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Quiet runner
+        run: |
+          mkdir -p "$RUNNER_TEMP/private" "$RUNNER_TEMP/bin"
+          cat > "$RUNNER_TEMP/bin/quiet" <<'EOF'
+          #!/bin/bash
+          # quiet <name>: runs the script on stdin; its output goes to the private log alone.
+          N="$1"; S="$RUNNER_TEMP/private/$N.sh"; L="$RUNNER_TEMP/private/$N.log"
+          cat > "$S"
+          unset GITHUB_STEP_SUMMARY GITHUB_ACTIONS
+          T=$SECONDS
+          bash -eo pipefail "$S" > "$L" 2>&1 < /dev/null
+          C=$?
+          rm -f "$S"
+          if [ $C -eq 0 ]; then echo "$N: passed ($((SECONDS - T)) s)"; else echo "$N: failed, exit $C (details in the encrypted log)"; fi
+          exit $C
+          EOF
+          chmod +x "$RUNNER_TEMP/bin/quiet"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Get the source
+        env:
+          REF: ${{ inputs.ref }}
+          BROOM_DEPLOY_KEY: ${{ secrets.BROOM_DEPLOY_KEY }}
+          STYLE_FORGE_DEPLOY_KEY: ${{ secrets.STYLE_FORGE_DEPLOY_KEY }}
+        run: |
+          [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ref must be a tag like v0.2.20"; exit 1; }
+          quiet source <<'EOF'
+          K="$RUNNER_TEMP/keys"; mkdir -m 700 "$K"; trap 'rm -rf "$K"' EXIT
+          umask 077
+          printf '%s\n' "$BROOM_DEPLOY_KEY" > "$K/broom"
+          printf '%s\n' "$STYLE_FORGE_DEPLOY_KEY" > "$K/forge"
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$K/hosts"
+          get() { GIT_SSH_COMMAND="ssh -i $K/$1 -o IdentitiesOnly=yes -o UserKnownHostsFile=$K/hosts -o StrictHostKeyChecking=yes" git clone --depth 1 "${@:4}" "git@github.com:$2.git" "$3"; }
+          umask 022
+          get broom liran20/broom broom --branch "$REF"
+          get forge liran20/style-forge broom/style-forge
+          EOF
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: FFmpeg (LGPL, VideoToolbox), cached by its build script
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: broom/vendor/ffmpeg
+          key: ffmpeg-mac-${{ hashFiles('broom/scripts/build-ffmpeg-mac.sh') }}
+
+      - name: Packages
+        working-directory: broom
+        run: echo 'npm ci' | quiet packages
+
+      - name: Typecheck
+        working-directory: broom
+        run: echo 'npm run typecheck' | quiet typecheck
+
+      - name: Fast tests
+        working-directory: broom
+        run: echo 'npm test' | quiet tests
+
+      - name: Build the .dmg
+        working-directory: broom
+        env:
+          BROOM_STYLE_FORGE: ${{ github.workspace }}/broom/style-forge
+        run: echo 'npm run dist:mac' | quiet build
+
+      - name: The bundled tools run here
+        working-directory: broom
+        run: |
+          quiet tools <<'EOF'
+          APP="dist/installer/mac-arm64/Broom.app/Contents/Resources"
+          "$APP/ffmpeg/bin/ffmpeg" -hide_banner -encoders | grep h264_videotoolbox
+          "$APP/deep-filter/deep-filter" --version
+          "$APP/python/bin/python3" -c "import faster_whisper, ctranslate2; print('speech engine OK', ctranslate2.__version__)"
+          EOF
+
+      # Every Mach-O file in Resources may load only macOS's own libraries or files inside the app
+      # (0.2.15 shipped an ffmpeg linked to the runner's Homebrew and crashed on customers' Macs).
+      - name: No library from outside macOS or the app
+        working-directory: broom
+        run: |
+          quiet libraries <<'EOF'
+          R="dist/installer/mac-arm64/Broom.app/Contents/Resources"
+          BAD=0
+          while IFS= read -r f; do
+            file -b "$f" | grep -q Mach-O || continue
+            ID=$(otool -D "$f" 2>/dev/null | grep -v ':$' || true)
+            OUT=$(otool -L "$f" 2>/dev/null | grep -v ':$' | awk '{print $1}' | grep -v -E '^(/usr/lib/|/System/|@rpath/|@loader_path/|@executable_path/)' | grep -v -x -F "${ID:-//none//}" || true)
+            if [ -n "$OUT" ]; then echo "$f loads: $OUT"; BAD=1; fi
+          done < <(find "$R" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -not -path '*/app/node_modules/*')
+          exit $BAD
+          EOF
+
+      - name: Install from the .dmg, as a customer does
+        working-directory: broom
+        run: |
+          quiet install <<'EOF'
+          DMG=$(ls dist/installer/Broom-*-arm64.dmg)
+          hdiutil attach "$DMG" -mountpoint /Volumes/BroomDMG
+          ditto /Volumes/BroomDMG/Broom.app /Applications/Broom.app
+          open /Volumes/BroomDMG && sleep 6 && screencapture -x "$RUNNER_TEMP/private/dmg-window.png" || true
+          hdiutil detach /Volumes/BroomDMG -force
+          codesign -dv /Applications/Broom.app 2>&1 | head -8 || true
+          codesign --verify --deep --strict -vv /Applications/Broom.app 2>&1 | tail -5 || true
+          spctl -a -vv /Applications/Broom.app 2>&1 || true
+          EOF
+
+      # The engine locked without a key, Broom app's first screen, the Hebrew model, a test render.
+      - name: First run (license, Broom app, speech, a render)
+        working-directory: broom
+        run: echo 'node scripts/mac-firstrun.mjs "$RUNNER_TEMP/private/firstrun"' | quiet firstrun
+
+      # A draft is visible only to people who can write to this repository.
+      - name: Keep the Mac files in a draft release
+        working-directory: broom
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ inputs.ref }}
+        run: |
+          quiet keep <<'EOF'
+          V="${REF#v}"
+          [ "$(node -p "require('./package.json').version")" = "$V" ]
+          cd dist/installer
+          FILES="Broom-$V-arm64.dmg Broom-$V-arm64-mac.zip latest-mac.yml"
+          for f in Broom-$V-arm64.dmg.blockmap Broom-$V-arm64-mac.zip.blockmap; do [ ! -f "$f" ] || FILES="$FILES $f"; done
+          ls -la $FILES
+          if gh release view "mac-v$V" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "mac-v$V" $FILES --clobber --repo "$REPO"
+          else
+            gh release create "mac-v$V" $FILES --draft --title "Mac build $V" --notes "Mac files waiting to be published." --repo "$REPO"
+          fi
+          EOF
+
+      - name: Encrypt the private log
+        if: ${{ always() }}
+        run: |
+          tar -czf "$RUNNER_TEMP/log.tgz" -C "$RUNNER_TEMP" private
+          cat > "$RUNNER_TEMP/seal.cjs" <<'EOF'
+          const c = require("node:crypto"), fs = require("node:fs"), t = process.env.RUNNER_TEMP;
+          const pub = `-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAlwH+9FqwZ3bLhxuXmvEp\nUWPfx17dQ2NBiB6NE+oGC3IpqqDVo/Zot5pnowaYERMpEuz8qijetYmIbIxxrT2C\nP0FA+rIOVL2pfOGK9QoNdR0c7aJ5mPe3FwiFauMq+ONxUi8xGEkltP76kDzRYR8w\nbxhBBmHadWUiZ0oFgpBcocK1025FESyJioCe6FAtS/Y4L04i5xlLE3GdeR/cxFNf\nMNx6eFJMjQV3R83/anFjkVbyeIT+ghy42WI9hs2V5V6OuzB+PyedkUHytmLrnNFX\nCtjAPewKytMmzbE3slSKh/3nSWxSmkrsuC6npr4FbNTorpyXCPJwxkeEw3qrVlAk\nnSuMExrYt1E19sIFj20V2C6SVpapSZQnxhXXFMlNZnRbpVmx/SA0buZB/m4xX6zi\nlKeMWVBG/n91nJOHOyCXDCcOO2PgyUu5eTZGN4khjkx25iFtwOpjpW+rIzjJ5HUy\nDGhBOBS+YZe88U1feEgL+orBCZ/cDO95MNwQsxhVSjtDAgMBAAE=\n-----END PUBLIC KEY-----`;
+          const key = c.randomBytes(32), iv = c.randomBytes(12), x = c.createCipheriv("aes-256-gcm", key, iv);
+          const body = Buffer.concat([x.update(fs.readFileSync(t + "/log.tgz")), x.final()]);
+          const k = c.publicEncrypt({ key: pub, oaepHash: "sha256" }, key);
+          fs.writeFileSync(t + "/mac-log.enc", Buffer.concat([k, iv, x.getAuthTag(), body]));
+          EOF
+          node "$RUNNER_TEMP/seal.cjs"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() }}
+        with:
+          name: mac-log-encrypted
+          path: ${{ runner.temp }}/mac-log.enc
+          retention-days: 7
