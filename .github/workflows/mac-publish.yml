@@ -1,0 +1,43 @@
+# Copies a finished Mac build from its draft release (mac-v<version>) into the published release
+# v<version>, inside GitHub, so 1.4 GB doesn't pass through anyone's home connection.
+# latest-mac.yml goes last: installed copies hear of the version only when its files are there.
+name: Publish the Mac build
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Release tag (e.g. v0.2.20); its Windows release must be published"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency: mac-publish
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Copy the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ref must be a tag like v0.2.20"; exit 1; }
+          V="${REF#v}"
+          gh release view "$REF" --json tagName >/dev/null
+          mkdir mac && gh release download "mac-$REF" --dir mac && cd mac
+          grep -q "^version: $V\$" latest-mac.yml
+          sha() { openssl dgst -sha512 -binary "$1" | base64 -w0; }
+          for f in "Broom-$V-arm64.dmg" "Broom-$V-arm64-mac.zip"; do
+            grep -qF "$(sha "$f")" latest-mac.yml || { echo "$f doesn't match latest-mac.yml"; exit 1; }
+          done
+          cp "Broom-$V-arm64.dmg" Broom-Mac.dmg
+          for f in Broom-Mac.dmg "Broom-$V-arm64.dmg" "Broom-$V-arm64-mac.zip" *.blockmap latest-mac.yml; do
+            gh release upload "$REF" "$f" --clobber
+            echo "published $f"
+          done
