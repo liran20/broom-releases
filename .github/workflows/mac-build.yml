@@ -77,6 +77,11 @@ jobs:
         working-directory: broom
         run: echo 'npm ci' | quiet packages
 
+      # Before the tests: some of them run ffmpeg, which the first run (no cache) must build.
+      - name: Tools (ffmpeg, python, deep-filter)
+        working-directory: broom
+        run: echo 'npm run mac-tools:ensure' | quiet mactools
+
       - name: Typecheck
         working-directory: broom
         run: echo 'npm run typecheck' | quiet typecheck
