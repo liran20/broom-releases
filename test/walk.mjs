@@ -82,8 +82,12 @@ const next = async (to, ms = 90000) => {
 
 await shot("02-license");
 if ((await page.$(".setup-step input")) && !(await text()).includes("אין צורך במפתח")) {
+  // Never in a picture, also when it isn't accepted: the pictures are public.
+  await page.$eval(".setup-step input", (el) => (el.style.webkitTextSecurity = "disc"));
   await page.type(".setup-step input", KEY);
   for (let i = 0; i < 120 && !(await text()).includes("המפתח פעיל"); i++) await wait(500);
+  if (!(await text()).includes("המפתח פעיל"))
+    problems.push("the test key (the secret BROOM_TEST_KEY) didn't open Broom: ended, or on too many machines");
 }
 await shot("02b-license-checked");
 await next("איך עובדים");

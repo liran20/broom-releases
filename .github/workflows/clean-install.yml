@@ -1,7 +1,8 @@
 # Installs a release of Broom on a clean Windows and Mac machine (GitHub's free runners for a
 # public repository) and walks through its first-run setup: screenshots of every step, the speech
 # models downloaded, a real test render. Run it from the Actions tab with the release's tag.
-# The setup's license step uses the secret BROOM_TEST_KEY (a key kept for these runs).
+# The setup's license step uses the secret BROOM_TEST_KEY (a key kept for these runs, with an end date
+# and few machines). What a run uploads is public: test/tidy.mjs lets only pictures and logs out.
 name: Clean install test
 
 on:
@@ -72,14 +73,19 @@ jobs:
             if (Test-Path $d) { Get-ChildItem $d -Recurse -Include *.log -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.FullName)"; Get-Content $_ -Tail 60 } }
           }
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\shots" | Out-Null
-          Get-ChildItem "$env:APPDATA", "$env:LOCALAPPDATA" -Directory -Filter "Broom*" | ForEach-Object { Get-ChildItem $_.FullName -Recurse -Include *.log, *.json -ErrorAction SilentlyContinue | Where-Object Length -lt 2MB | Copy-Item -Destination "$env:RUNNER_TEMP\shots" -ErrorAction SilentlyContinue }
+          Get-ChildItem "$env:APPDATA", "$env:LOCALAPPDATA" -Directory -Filter "Broom*" | ForEach-Object { Get-ChildItem $_.FullName -Recurse -Include *.log, jobs.json, builtin-styles.json -ErrorAction SilentlyContinue | Where-Object Length -lt 2MB | Copy-Item -Destination "$env:RUNNER_TEMP\shots" -ErrorAction SilentlyContinue }
+
+      - name: Nothing private in what is uploaded
+        if: always()
+        shell: pwsh
+        run: node test/tidy.mjs "$env:RUNNER_TEMP\shots"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-setup
           path: ${{ runner.temp }}/shots
-          retention-days: 14
+          retention-days: 3
 
   mac:
     if: ${{ inputs.mac }}
@@ -121,9 +127,13 @@ jobs:
           tail -80 "$RUNNER_TEMP/broom-stdout.log" || true
           find "$HOME/Library/Application Support" -maxdepth 3 -iname "*broom*" -print || true
 
+      - name: Nothing private in what is uploaded
+        if: always()
+        run: node test/tidy.mjs "$RUNNER_TEMP/shots"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mac-setup
           path: ${{ runner.temp }}/shots
-          retention-days: 14
+          retention-days: 3
