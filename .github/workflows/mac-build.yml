@@ -9,6 +9,10 @@ on:
       ref:
         description: "Release tag to build (e.g. v0.2.20)"
         required: true
+      rehearse:
+        description: "Rehearsal: any branch, hardened as a signed build but without Apple; nothing is kept"
+        type: boolean
+        default: false
 
 permissions:
   contents: write # the draft release that holds the built files
@@ -18,8 +22,8 @@ concurrency: mac-build
 jobs:
   mac:
     runs-on: macos-15
-    timeout-minutes: 90
-    environment: mac-build # holds the two read-only keys; only main may use it
+    timeout-minutes: 120
+    environment: mac-build # holds the read-only keys and Apple's signing keys; only main may use it
     defaults:
       run:
         shell: bash
@@ -46,10 +50,15 @@ jobs:
       - name: Get the source
         env:
           REF: ${{ inputs.ref }}
+          REHEARSE: ${{ inputs.rehearse }}
           BROOM_DEPLOY_KEY: ${{ secrets.BROOM_DEPLOY_KEY }}
           STYLE_FORGE_DEPLOY_KEY: ${{ secrets.STYLE_FORGE_DEPLOY_KEY }}
         run: |
-          [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ref must be a tag like v0.2.20"; exit 1; }
+          if [ "$REHEARSE" = true ]; then
+            [[ "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || { echo "ref must be a tag or a branch"; exit 1; }
+          else
+            [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ref must be a tag like v0.2.20"; exit 1; }
+          fi
           quiet source <<'EOF'
           K="$RUNNER_TEMP/keys"; mkdir -m 700 "$K"; trap 'rm -rf "$K"' EXIT
           umask 077
@@ -90,11 +99,33 @@ jobs:
         working-directory: broom
         run: echo 'npm test' | quiet tests
 
-      - name: Build the .dmg
+      # A version from before scripts/dist-mac.mjs builds and packs in one go, unsigned.
+      - name: Build
         working-directory: broom
         env:
           BROOM_STYLE_FORGE: ${{ github.workspace }}/broom/style-forge
-        run: echo 'npm run dist:mac' | quiet build
+        run: |
+          quiet build <<'EOF'
+          if [ -f scripts/dist-mac.mjs ]; then npm run dist:mac:app; else npm run dist:mac; fi
+          EOF
+
+      # The only step that sees Apple's keys. None of them set: unsigned, as before. All five:
+      # signed with the Developer ID and checked by Apple (minutes as a rule; a new account's first
+      # can take much longer, so this step has its own limit and the log below is still kept).
+      - name: Pack the .dmg (signed once Apple's keys are here)
+        working-directory: broom
+        timeout-minutes: 75
+        env:
+          BROOM_MAC_SIGN: ${{ inputs.rehearse && 'rehearse' || '' }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          quiet package <<'EOF'
+          if [ -f scripts/dist-mac.mjs ]; then node scripts/dist-mac.mjs; fi
+          EOF
 
       - name: The bundled tools run here
         working-directory: broom
@@ -144,6 +175,7 @@ jobs:
 
       # A draft is visible only to people who can write to this repository.
       - name: Keep the Mac files in a draft release
+        if: ${{ !inputs.rehearse }}
         working-directory: broom
         env:
           GH_TOKEN: ${{ github.token }}
