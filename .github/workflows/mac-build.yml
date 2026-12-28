@@ -13,15 +13,21 @@ on:
         description: "Rehearsal: any branch, hardened as a signed build but without Apple; nothing is kept"
         type: boolean
         default: false
+      own_mac:
+        description: "On a Mac of ours instead of GitHub's (one that waits for this one job alone)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write # the draft release that holds the built files
 
-concurrency: mac-build
+concurrency: mac-build-${{ inputs.own_mac }}
 
 jobs:
   mac:
-    runs-on: macos-15
+    # A Mac of ours takes one job and is no runner before or after it. It is somebody's own computer:
+    # Broom isn't installed or opened there, and nothing of the build stays on it.
+    runs-on: ${{ inputs.own_mac && fromJSON('["self-hosted","broom-one-job"]') || 'macos-15' }}
     timeout-minutes: 120
     environment: mac-build # holds the read-only keys and Apple's signing keys; only main may use it
     defaults:
@@ -70,6 +76,14 @@ jobs:
           get broom liran20/broom broom --branch "$REF"
           get forge liran20/style-forge broom/style-forge
           EOF
+
+      # What the tests and the build write in the user's folder goes to one of its own.
+      - name: A home of its own (a Mac of ours)
+        if: ${{ inputs.own_mac }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/home/Library"
+          echo "REAL_HOME=$HOME" >> "$GITHUB_ENV"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -124,6 +138,8 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           quiet package <<'EOF'
+          # (Signing makes a keychain for itself and deletes it: that is the user's own to look after.)
+          export HOME="${REAL_HOME:-$HOME}"
           if [ -f scripts/dist-mac.mjs ]; then node scripts/dist-mac.mjs; fi
           EOF
 
@@ -155,6 +171,7 @@ jobs:
           EOF
 
       - name: Install from the .dmg, as a customer does
+        if: ${{ !inputs.own_mac }}
         working-directory: broom
         run: |
           quiet install <<'EOF'
@@ -170,8 +187,24 @@ jobs:
 
       # The engine locked without a key, Broom app's first screen, the Hebrew model, a test render.
       - name: First run (license, Broom app, speech, a render)
+        if: ${{ !inputs.own_mac }}
         working-directory: broom
         run: echo 'node scripts/mac-firstrun.mjs "$RUNNER_TEMP/private/firstrun"' | quiet firstrun
+
+      # In place of those two: the app inside the .dmg, looked at and never opened.
+      - name: What is in the .dmg (a Mac of ours)
+        if: ${{ inputs.own_mac }}
+        working-directory: broom
+        env:
+          REHEARSE: ${{ inputs.rehearse }}
+        run: |
+          quiet dmg <<'EOF'
+          M="$RUNNER_TEMP/dmg"; mkdir -p "$M"
+          hdiutil attach "$(ls dist/installer/Broom-*-arm64.dmg)" -nobrowse -readonly -mountpoint "$M"
+          trap 'hdiutil detach "$M" -force' EXIT
+          codesign --verify --deep --strict -vv "$M/Broom.app"
+          if [ "$REHEARSE" != true ]; then spctl -a -vv "$M/Broom.app"; xcrun stapler validate "$M/Broom.app"; fi
+          EOF
 
       # A draft is visible only to people who can write to this repository.
       - name: Keep the Mac files in a draft release
@@ -216,3 +249,9 @@ jobs:
           name: mac-log-encrypted
           path: ${{ runner.temp }}/mac-log.enc
           retention-days: 7
+
+      - name: Nothing of the build stays (a Mac of ours)
+        if: ${{ always() && inputs.own_mac }}
+        run: |
+          rm -rf "$GITHUB_WORKSPACE/broom" "$RUNNER_TEMP/private" "$RUNNER_TEMP/home" "$RUNNER_TEMP/keys"
+          rm -rf "${TMPDIR:-/tmp}"/broom-ffmpeg-n* "${TMPDIR:-/tmp}"/broom-mac-keys-*
