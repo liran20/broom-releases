@@ -1,0 +1,67 @@
+# A real update on a clean Windows, before a release goes out to anybody: the release's own installer is
+# installed, told it is an older version with a feed on that machine, and must update itself (test/update.mjs).
+# What a run uploads is public: test/tidy.mjs lets only pictures and logs out.
+name: Update test
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to test (e.g. v0.3.6; a prerelease is fine)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BROOM_TEST_KEY: ${{ secrets.BROOM_TEST_KEY }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --no-save --no-audit --no-fund puppeteer-core@24
+        working-directory: test
+
+      - name: Download and install
+        shell: pwsh
+        run: |
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "tag must be like v0.3.6" }
+          gh release download $env:TAG -R "$env:GITHUB_REPOSITORY" -p "Broom-Setup-*.exe" -p "latest.yml" -D "$env:RUNNER_TEMP\setup"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\setup\Broom-Setup-*.exe" | Select-Object -First 1
+          $t = Measure-Command { Start-Process $exe.FullName -ArgumentList "/S" -Wait }
+          "installed in $([int]$t.TotalSeconds) s"
+          $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter Broom.exe -Depth 2 | Select-Object -First 1
+          if (-not $app) { throw "Broom.exe not found after the install" }
+          "BROOM_EXE=$($app.FullName)" >> $env:GITHUB_ENV
+          Get-Process Broom -ErrorAction SilentlyContinue | Stop-Process -Force
+
+      - name: Let it update itself
+        shell: pwsh
+        run: node test/update.mjs "$env:RUNNER_TEMP\setup" "$env:RUNNER_TEMP\shots"
+
+      - name: Logs
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\shots" | Out-Null
+          Get-ChildItem "$env:LOCALAPPDATA" -Directory -Filter "Broom*" | ForEach-Object { Get-ChildItem $_.FullName -Recurse -Include *.log -ErrorAction SilentlyContinue | Where-Object Length -lt 2MB | Copy-Item -Destination "$env:RUNNER_TEMP\shots" -ErrorAction SilentlyContinue }
+          Get-ChildItem "$env:RUNNER_TEMP\shots\*.log" | ForEach-Object { "== $($_.Name)"; Get-Content $_ -Tail 40 }
+
+      - name: Nothing private in what is uploaded
+        if: always()
+        shell: pwsh
+        run: node test/tidy.mjs "$env:RUNNER_TEMP\shots"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update
+          path: ${{ runner.temp }}/shots
+          retention-days: 3
