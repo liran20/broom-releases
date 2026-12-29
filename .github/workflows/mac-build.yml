@@ -138,7 +138,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           quiet package <<'EOF'
-          # (Signing makes a keychain for itself and deletes it: that is the user's own to look after.)
+          # (Signing makes a keychain for itself and deletes it; the user's list of keychains is in their own home.)
           export HOME="${REAL_HOME:-$HOME}"
           if [ -f scripts/dist-mac.mjs ]; then node scripts/dist-mac.mjs; fi
           EOF
@@ -253,5 +253,12 @@ jobs:
       - name: Nothing of the build stays (a Mac of ours)
         if: ${{ always() && inputs.own_mac }}
         run: |
+          # The signing step removes its keychain itself (scripts/mac-signing.mjs); this is for one that
+          # was cut off. The list of keychains belongs to the user's own home.
+          T="${TMPDIR:-/tmp}"; T="${T%/}"
+          find "$T" -maxdepth 2 -path "*/broom-mac-keys-*/*.keychain-db" 2>/dev/null | while IFS= read -r K; do
+            HOME="${REAL_HOME:-$HOME}" security delete-keychain "$K" >/dev/null 2>&1 || true
+            rm -f "$K"
+          done
           rm -rf "$GITHUB_WORKSPACE/broom" "$RUNNER_TEMP/private" "$RUNNER_TEMP/home" "$RUNNER_TEMP/keys"
           rm -rf "${TMPDIR:-/tmp}"/broom-ffmpeg-n* "${TMPDIR:-/tmp}"/broom-mac-keys-*
