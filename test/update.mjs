@@ -193,13 +193,21 @@ try {
   log("back after", Math.round((Date.now() - away) / 1000 - closedAfter), "s");
   if (back) {
     log("started with:", back.CommandLine.replace(EXE, "Broom.exe"));
-    check("behind his work, on the same screen", /--behind/.test(back.CommandLine) && /--screen=#\/clients/.test(back.CommandLine), back.CommandLine);
     await wait(20_000);
     const icon = safely(() => ps(`${LOOK}[W.L]::IsIconic((Get-Process -Id ${back.ProcessId}).MainWindowHandle)`));
     check("its window is minimised", icon === "True", icon);
     const f = safely(front);
     check("nothing came over his work", f !== null && !/broom/i.test(f), f);
     desktop("5-back");
+    // What is typed now goes on into the program he was in.
+    safely(() => ps(`Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('still here')`));
+    await wait(1000);
+    safely(() => desktop("5b-typed"));
+    // Broom answers which screen it is on (its own way for whoever works on it from outside).
+    mkdirSync(join(app, "screen"), { recursive: true });
+    writeFileSync(join(app, "screen", "request.json"), JSON.stringify({ hash: "live" }));
+    const live = await until(30, () => json(join(app, "screen", "answer.json")));
+    check("on the same screen", live?.hash === "#/clients", live?.hash);
     const told = await until(120, () => json(join(engine, "license.json")).version === real);
     check("the license server heard the new version", told, "not told");
     safely(() => ps(`${LOOK}$h = (Get-Process -Id ${back.ProcessId}).MainWindowHandle; [void][W.L]::ShowWindow($h, 9); [void][W.L]::SetForegroundWindow($h)`));
