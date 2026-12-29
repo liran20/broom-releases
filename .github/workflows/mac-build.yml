@@ -17,17 +17,22 @@ on:
         description: "On a Mac of ours instead of GitHub's (one that waits for this one job alone)"
         type: boolean
         default: false
+      runner:
+        description: "Which of GitHub's Macs (each kind runs out by itself; ask for both, cancel the later)"
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
 
 permissions:
   contents: write # the draft release that holds the built files
 
-concurrency: mac-build-${{ inputs.own_mac }}
+concurrency: mac-build-${{ inputs.own_mac }}-${{ inputs.runner }}
 
 jobs:
   mac:
     # A Mac of ours takes one job and is no runner before or after it. It is somebody's own computer:
     # Broom isn't installed or opened there, and nothing of the build stays on it.
-    runs-on: ${{ inputs.own_mac && fromJSON('["self-hosted","broom-one-job"]') || 'macos-15' }}
+    runs-on: ${{ inputs.own_mac && fromJSON('["self-hosted","broom-one-job"]') || inputs.runner }}
     timeout-minutes: 120
     environment: mac-build # holds the read-only keys and Apple's signing keys; only main may use it
     defaults:
