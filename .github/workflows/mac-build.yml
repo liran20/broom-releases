@@ -155,7 +155,7 @@ jobs:
           APP="dist/installer/mac-arm64/Broom.app/Contents/Resources"
           "$APP/ffmpeg/bin/ffmpeg" -hide_banner -encoders | grep h264_videotoolbox
           "$APP/deep-filter/deep-filter" --version
-          "$APP/python/bin/python3" -c "import faster_whisper, ctranslate2; print('speech engine OK', ctranslate2.__version__)"
+          "$APP/python/bin/python3" -m broom_sidecar info
           EOF
 
       # Every Mach-O file in Resources may load only macOS's own libraries or files inside the app
